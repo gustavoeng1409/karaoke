@@ -238,7 +238,7 @@ async function montar(){
   a.comp=ctx.createDynamicsCompressor();a.comp.attack.value=.005;a.comp.release.value=.16;a.comp.knee.value=14;
   a.bus=ganho(1);a.vol=ganho(0);
   a.lim=ctx.createDynamicsCompressor();a.lim.threshold.value=-6;a.lim.ratio.value=20;a.lim.knee.value=2;a.lim.attack.value=.002;a.lim.release.value=.08;
-  ligarEm(a.fonte,filtro('highpass',90),a.dsp,...a.not,...a.eq,a.comp,a.bus,a.vol,a.lim,ganho(.78),ctx.destination);
+  ligarEm(a.fonte,filtro('highpass',90),a.dsp,...a.not,...a.eq,a.comp,a.bus,a.vol,a.lim,a.fim=ganho(.78),ctx.destination);
   a.dsp.connect(a.olho);
   a.conv=ctx.createConvolver();a.conv.buffer=impulso(1.8);a.sala=ganho(0);
   ligarEm(a.comp,a.conv,filtro('highpass',220),a.sala,a.bus);
@@ -284,7 +284,7 @@ async function ligar(id){
     ctx.onstatechange=()=>{if(ctx&&ctx.state!=='running'&&ctx.state!=='closed')aviso('O som foi pausado pelo celular. Toque na tela para voltar.');};
     $('mic').textContent='Desligar microfone';$('mic').className='on';
     aviso(BT.test(faixa.label)?'O microfone em uso é o da caixa. Troque na aba Ruído para melhorar o som.':'Microfone ligado. Cante perto do celular e longe da caixa.');
-    vigia=setInterval(cacarMicrofonia,80);atual=0;
+    vigia=setInterval(cacarMicrofonia,80);if(IOS)await acharCaixa();
     try{trava=await navigator.wakeLock.request('screen');}catch(e){}
   }catch(e){
     desligar({NotAllowedError:'Microfone bloqueado. Libere o acesso nas configurações do navegador para este site.',
@@ -294,7 +294,7 @@ async function ligar(id){
   ligando=false;
 }
 function desligar(msg){
-  clearInterval(vigia);parar(fluxo);fluxo=null;A=null;
+  clearInterval(vigia);parar(fluxo);fluxo=null;A=null;som.pause();som.srcObject=null;vistas='';
   if(ctx){ctx.onstatechange=null;ctx.close().catch(()=>{});ctx=null;}
   if(trava){trava.release().catch(()=>{});trava=null;}
   if(navigator.audioSession){navigator.audioSession.type='playback';navigator.audioSession.type='auto';}
@@ -427,7 +427,38 @@ $('form').onsubmit=e=>{e.preventDefault();adicionar($('link').value);};
 $('colar').onclick=async()=>{try{adicionar(await navigator.clipboard.readText());}catch(e){aviso('O navegador não deixou ler o link. Cole no campo acima.');$('link').focus();}};
 document.addEventListener('click',()=>{if(ctx&&ctx.state!=='running')ctx.resume();});
 document.addEventListener('visibilitychange',async()=>{if(document.hidden||!ctx)return;ctx.resume().catch(()=>{});try{trava=await navigator.wakeLock.request('screen');}catch(e){}});
-if(IOS){$('lm').hidden=true;$('nios').hidden=false;}
+/* ---------- Saída no iPhone ----------
+   Com o microfone aberto, o Safari joga o som no próprio aparelho.
+   Aqui a voz passa por um player ligado à caixa escolhida (precisa do iOS 26). */
+const som=new Audio();som.setAttribute('playsinline','');
+const cxs=document.createElement('div');cxs.className='linha';cxs.style.marginTop='12px';cxs.hidden=true;cxs.innerHTML='<label for="saida">Saída</label><select id="saida" style="grid-column:2/4"></select>';$('mic').after(cxs);
+const det=document.createElement('p');det.className='nota';$('ratraso').after(det);
+const PROPRIO=/^(iphone|ipad|speaker|receiver|built|default|alto.?falante|receptor|viva.?voz|padr)/i;
+let vistas='';
+async function mandarPara(id){
+  if(!A)return 'desligado';
+  if(!som.setSinkId)return 'sem escolha de saída';
+  try{
+    A.rele=A.rele||ctx.createMediaStreamDestination();som.srcObject=A.rele.stream;
+    await som.setSinkId(id);await som.play();
+    A.fim.disconnect();A.fim.connect(A.rele);return 'ok';
+  }catch(e){som.pause();A.fim.disconnect();A.fim.connect(ctx.destination);return e.name;}
+}
+async function acharCaixa(){
+  const l=await navigator.mediaDevices.enumerateDevices(),o=l.filter(d=>d.kind==='audiooutput'&&d.deviceId),k=l.map(d=>d.kind+d.deviceId).join();
+  if(!A||k===vistas)return;
+  vistas=k;const c=o.find(d=>d.label&&!PROPRIO.test(d.label));
+  $('saida').innerHTML='';o.forEach(d=>$('saida').add(new Option(d.label||'Saída sem nome',d.deviceId,false,d===c)));cxs.hidden=!o.length;
+  const res=!som.setSinkId?'sem escolha de saída':c?await mandarPara(c.deviceId):'caixa não listada';
+  aviso(res==='ok'?'Voz enviada para '+c.label+'. Se não sair na caixa, troque em Saída.':!som.setSinkId?'Este iOS não deixa o app escolher a caixa. Atualize para o iOS 26 ou mais novo, ou use um Android.':'O Safari não liberou a caixa. Com o microfone ligado, desligue e ligue o Bluetooth da caixa.');
+  const nomes=t=>l.filter(d=>d.kind===t).map(d=>d.label||'sem nome').join(', ')||'nenhuma';
+  det.textContent='Detalhes: Safari '+((navigator.userAgent.match(/Version\/([\d.]+)/)||[])[1]||'?')+'. Entradas: '+nomes('audioinput')+'. Saídas: '+nomes('audiooutput')+'. Resultado: '+res+'.';
+}
+if(IOS){
+  $('lm').hidden=true;$('nios').hidden=false;
+  $('saida').onchange=async e=>{const r=await mandarPara(e.target.value);aviso(r==='ok'?'Saída trocada.':'O Safari não aceitou essa saída ('+r+').');};
+  if(navigator.mediaDevices)navigator.mediaDevices.addEventListener('devicechange',()=>{if(A)acharCaixa();});
+}
 desenharEq();desenharRed();desenharFila();carregarApi();
 </script>
 </body>
